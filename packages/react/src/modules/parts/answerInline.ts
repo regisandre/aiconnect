@@ -6,9 +6,12 @@
 // link's words show their bold, italic and code, and a link or an address inside them stays text. An address in
 // angle brackets is a link without its brackets, and a `<br>` breaks the line. A backslash before punctuation shows
 // the punctuation alone, and one that ends a line is a line break once the next line joins its paragraph or list
-// item (joinLine). The blocks these runs make up are read in answerMarkdown.ts.
+// item (joinLine). A character reference such as `&amp;` shows its character in the text and in a link's address,
+// once the marks are read, so `&ast;` opens no italics and a code span keeps it as written. The blocks these runs
+// make up are read in answerMarkdown.ts.
 
 import { leadsToSitePage } from '@tensorpass/aiconnect';
+import { decodeReferences } from './characterReferences.ts';
 
 // A text run marked `isolated` is drawn apart from the text around it, in the direction of its first letter: a path
 // segment of an address in another script. A link marked `address` is labelled with its own address and is drawn
@@ -270,7 +273,8 @@ function tailAt(reading: LineReading, kind: 'link' | 'image', at: number): RegEx
   return tails.get(at) ?? null;
 }
 
-// A link from the `[` at `at`. One the guards would not open stays as its whole text.
+// A link from the `[` at `at`. One the guards would not open stays as its whole text. Its address is checked once
+// its references are decoded, since `javascript&colon;` reads as a page of the site until it is.
 function linkAt(reading: LineReading, at: number): Mark | null {
   const close = labelEnd(reading, at + 1);
   const tail = close > at + 1 ? tailAt(reading, 'link', close) : null;
@@ -278,7 +282,7 @@ function linkAt(reading: LineReading, at: number): Mark | null {
     return null;
   }
   const end = close + tail[0].length;
-  const href = tail.groups?.angled ?? tail.groups?.bare ?? '';
+  const href = decodeReferences(tail.groups?.angled ?? tail.groups?.bare ?? '', true);
   const text = reading.text.slice(at + 1, close);
   const run: InlineRun = opensSafely(href)
     ? { kind: 'link', runs: readRuns(text, true), href }
@@ -293,7 +297,11 @@ function imageAt(reading: LineReading, at: number): Mark | null {
   }
   const close = labelEnd(reading, at + 2);
   const tail = tailAt(reading, 'image', close);
-  return tail ? { end: close + tail[0].length, run: { kind: 'text', text: reading.text.slice(at + 2, close) } } : null;
+  if (!tail) {
+    return null;
+  }
+  const description = decodeReferences(reading.text.slice(at + 2, close));
+  return { end: close + tail[0].length, run: { kind: 'text', text: description } };
 }
 
 // Whether a mark may start on the character at `at`.
@@ -508,14 +516,14 @@ function readRuns(text: string, inLink: boolean): InlineRun[] {
       continue;
     }
     if (at > cursor) {
-      runs.push({ kind: 'text', text: text.slice(cursor, at) });
+      runs.push({ kind: 'text', text: decodeReferences(text.slice(cursor, at)) });
     }
     runs.push(mark.run);
     cursor = mark.end;
     at = mark.end - 1;
   }
   if (cursor < text.length) {
-    runs.push({ kind: 'text', text: text.slice(cursor) });
+    runs.push({ kind: 'text', text: decodeReferences(text.slice(cursor)) });
   }
   return runs;
 }

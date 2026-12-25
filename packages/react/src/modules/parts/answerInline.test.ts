@@ -417,6 +417,64 @@ test('a mark the stream has not closed yet stays plain text', () => {
   assert.deepEqual(inlineRuns('Try **Pira'), [{ kind: 'text', text: 'Try **Pira' }]);
 });
 
+test('a character reference reads as its character, except in code and in place of a mark', () => {
+  const cases: [string, string, InlineRun[]][] = [
+    ['text', 'Terms &amp; conditions', [{ kind: 'text', text: 'Terms & conditions' }]],
+    ['no-break space', '$20&nbsp;/ month', [{ kind: 'text', text: '$20\u00a0/ month' }]],
+    ['code span', '`a &amp; b`', [{ kind: 'code', text: 'a &amp; b' }]],
+    ['escaped ampersand', '\\&amp;', [{ kind: 'text', text: '&' }, { kind: 'text', text: 'amp;' }]],
+    ['asterisks', '&ast;x&ast;', [{ kind: 'text', text: '*x*' }]],
+    ['line break tag', 'a&lt;br&gt;b', [{ kind: 'text', text: 'a<br>b' }]],
+    ['bold words', '**Fish &amp; chips**', [{ kind: 'strong', runs: [{ kind: 'text', text: 'Fish & chips' }] }]],
+    ['link words', '[Fish &amp; chips](https://shop.example/f)', [
+      { kind: 'link', runs: [{ kind: 'text', text: 'Fish & chips' }], href: 'https://shop.example/f' },
+    ]],
+    ['image description', '![Fish &amp; chips](https://shop.example/f.png)', [{ kind: 'text', text: 'Fish & chips' }]],
+  ];
+  for (const [name, line, runs] of cases) {
+    assert.deepEqual(inlineRuns(line), runs, name);
+  }
+});
+
+test('a link\'s address reads a reference to printable ASCII, and opens where the address it reads is safe', () => {
+  const link = (href: string): InlineRun[] => [{ kind: 'link', runs: [{ kind: 'text', text: 'x' }], href }];
+  const cases: [string, string, InlineRun[]][] = [
+    ['ampersand', 'https://shop.example/search?color=red&amp;size=M',
+      link('https://shop.example/search?color=red&size=M')],
+    ['numeric', 'https://shop.example/a&#x2F;b&#47;c', link('https://shop.example/a/b/c')],
+    ['letter outside ASCII', 'https://b&uuml;cher.example/', link('https://b&uuml;cher.example/')],
+    ['control character', '/a&#10;b', link('/a&#10;b')],
+    ['named colon', 'javascript&colon;alert(1)', [{ kind: 'text', text: '[x](javascript&colon;alert(1))' }]],
+    ['hex letter', '&#x6A;avascript:alert(1)', [{ kind: 'text', text: '[x](&#x6A;avascript:alert(1))' }]],
+    ['slashes', '&sol;&sol;evil.example', [{ kind: 'text', text: '[x](&sol;&sol;evil.example)' }]],
+    ['backslashes', '&bsol;&bsol;evil.example', [{ kind: 'text', text: '[x](&bsol;&bsol;evil.example)' }]],
+    ['slash and backslash', '/&bsol;evil.example', [{ kind: 'text', text: '[x](/&bsol;evil.example)' }]],
+  ];
+  for (const [name, href, runs] of cases) {
+    assert.deepEqual(inlineRuns(`[x](${href})`), runs, name);
+  }
+  // The guard reads an address as written and decoded, and names the first spelling no tool returned. Handing it
+  // each spelling it names collects every one it reads: the address the module draws must be among them.
+  const tools = (addresses: string[]) => ({ toolResults: [JSON.stringify(addresses)] });
+  const names = ['amp', 'AMP', 'sol', 'colon', 'bsol', 'quest', 'num', 'fjlig', 'equals', 'percnt', 'lt', 'GT', 'quot'];
+  const addresses = [
+    ...names.map((name) => `https://shop.example/a?b=1&${name};c`),
+    'https://shop.example/a&#X2F;b&#0000047;c', 'https://shop.example/?a=1&amp;b=2&amp/c',
+    'https://shop.example/?q=&lt;b&gt', 'https://shop.example/?a=&#x41;&#xFC;', 'https://shop.example/?a=&#x80;&amp;b',
+    'https://shop.example/?a=1&amp;b=2&#65', 'https://shop.example/?q=b&uuml;cher&amp;b',
+  ];
+  for (const written of addresses) {
+    const answer = `[x](${written})`;
+    const read = [written];
+    let check = validateAnswer(answer, tools(read));
+    for (; !check.ok && check.detail !== undefined && read.length < 8; check = validateAnswer(answer, tools(read))) {
+      read.push(check.detail);
+    }
+    const [drawn] = inlineRuns(answer);
+    assert.ok(check.ok && drawn.kind === 'link' && read.includes(drawn.href), `${written} -> ${JSON.stringify(drawn)}`);
+  }
+});
+
 test('a link to a script or another scheme is kept as its text', () => {
   assert.deepEqual(inlineRuns('[open](javascript:void)'), [{ kind: 'text', text: '[open](javascript:void)' }]);
   assert.deepEqual(inlineRuns('[home](//evil.example)'), [{ kind: 'text', text: '[home](//evil.example)' }]);
